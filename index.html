@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股 0050 雙週期量化觀測站</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body{background:#0b0f17;color:#e5e7eb;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif}
+  .card{background:#121826;border:1px solid #1f2937;border-radius:14px}
+  .up{color:#f43f5e}.down{color:#22c55e}.flat{color:#9ca3af}
+  tr.row{cursor:pointer;transition:background .15s}tr.row:hover{background:#18213a}
+  .tab-on{background:#2563eb;color:#fff}.tab-off{background:#1a2234;color:#9ca3af}
+  .num{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body class="min-h-screen">
+<header class="max-w-6xl mx-auto px-4 pt-6">
+  <div class="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+    <div>
+      <h1 class="text-2xl md:text-3xl font-bold tracking-tight">台股 0050 雙週期量化觀測站</h1>
+      <p class="text-sm text-gray-400 mt-1">最後更新：<span id="updated" class="num">載入中…</span>
+        <span id="srcBadge" class="ml-2 text-xs px-2 py-0.5 rounded bg-gray-800 text-gray-400"></span></p>
+    </div>
+  </div>
+  <section id="market" class="card mt-5 p-4 grid md:grid-cols-3 gap-4"></section>
+</header>
+
+<main class="max-w-6xl mx-auto px-4 py-5">
+  <div class="flex flex-col md:flex-row gap-3 md:items-center md:justify-between mb-3">
+    <div class="flex gap-2">
+      <button id="tabShort" class="tab-on px-4 py-2 rounded-lg text-sm font-medium">短線波段動能（AI 漲跌機率）</button>
+      <button id="tabLong" class="tab-off px-4 py-2 rounded-lg text-sm font-medium">中長線健康體質</button>
+    </div>
+    <input id="q" type="search" placeholder="搜尋代號或名稱，例如 2330 / 台積電"
+      class="w-full md:w-72 bg-[#121826] border border-gray-700 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500">
+  </div>
+
+  <div class="card overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="text-gray-400 text-xs">
+        <tr class="border-b border-gray-800">
+          <th class="text-left p-3">#</th><th class="text-left p-3">股票</th>
+          <th class="text-right p-3">股價</th><th class="text-right p-3">漲跌幅</th>
+          <th class="text-left p-3 min-w-[190px]">短線看漲機率</th>
+          <th class="text-center p-3">長線健康</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="hidden text-center text-gray-500 p-6">找不到符合的股票</p>
+  </div>
+  <p class="text-xs text-gray-500 mt-4">本看板僅供程式研究與學習，非投資建議；機率為模型輸出，不保證未來表現。台股慣例：紅漲、綠跌。</p>
+</main>
+
+<div id="modal" class="hidden fixed inset-0 z-50 bg-black/70 p-3 md:p-8 overflow-y-auto" role="dialog" aria-modal="true">
+  <div class="card max-w-3xl mx-auto p-5 relative">
+    <button id="closeBtn" class="absolute right-4 top-3 text-2xl text-gray-400 hover:text-white" aria-label="關閉">×</button>
+    <div id="mHead"></div>
+    <div class="mt-4 h-64 md:h-72"><canvas id="chart"></canvas></div>
+    <div id="mStats" class="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4 text-xs"></div>
+    <div class="mt-4 p-4 rounded-lg bg-[#0e1422] border border-gray-800">
+      <h3 class="text-sm font-semibold mb-2">AI 白話操作觀察</h3>
+      <p id="mAdvice" class="text-sm text-gray-300 leading-relaxed"></p>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------- 預設模擬資料（讀不到 JSON 時使用） ---------- */
+function buildFallback(){
+  let seed=20261203; const rnd=()=>{seed=(seed*1664525+1013904223)%4294967296;return seed/4294967296};
+  const list=[["2330.TW","台積電",1085],["2317.TW","鴻海",212],["2454.TW","聯發科",1320],["2308.TW","台達電",398],["2382.TW","廣達",286],["2881.TW","富邦金",88.4],["2882.TW","國泰金",67.9],["2891.TW","中信金",41.2],["2412.TW","中華電",129.5],["2303.TW","聯電",52.8],["2886.TW","兆豐金",42.3],["3711.TW","日月光投控",168],["2884.TW","玉山金",29.6],["2357.TW","華碩",547],["2345.TW","智邦",1260],["3231.TW","緯創",118],["2892.TW","第一金",28.4],["2885.TW","元大金",32.1],["1216.TW","統一",78.6],["2002.TW","中鋼",19.8]];
+  const sig=p=>p>=65?"強勢看多":p>=55?"偏多觀察":p>=45?"中性":"偏空";
+  const lab=s=>s>=75?"體質強健":s>=55?"體質穩健":s>=35?"轉弱觀察":"體質偏弱";
+  const dates=[];let d=new Date("2026-12-03");while(dates.length<30){if(d.getDay()%6)dates.unshift(d.toISOString().slice(0,10));d=new Date(d-864e5)}
+  const mk=(code,name,price)=>{
+    const vol=0.008+rnd()*0.014,drift=(rnd()-0.45)*0.004;let s=[price];
+    for(let i=0;i<48;i++)s.unshift(s[0]/(1+drift+(rnd()-0.5)*vol*2));
+    const r=v=>Math.round(v*100)/100,ma=s.map((_,i)=>i<19?null:s.slice(i-19,i+1).reduce((a,b)=>a+b)/20);
+    const close=s.slice(-30).map(r),ma20=ma.slice(-30).map(v=>r(v)),prev=s[s.length-2];
+    const prob=Math.round((22+rnd()*60)*10)/10,score=Math.round((15+rnd()*82)*10)/10;
+    const a60=rnd()>0.35,a200=a60?rnd()>0.2:rnd()>0.75;
+    return {code,name,close:r(price),change_pct:r((price/prev-1)*100),short_up_prob:prob,short_signal:sig(prob),long_score:score,long_label:lab(score),
+      short_term:{up_prob_pct:prob,signal:sig(prob),rsi14:Math.round((30+rnd()*45)*10)/10,macd_hist:r((rnd()-0.5)*4),bias20_pct:r((rnd()-0.4)*10),vol_ratio5:r(0.6+rnd()*1.4),method:"random_forest",model_accuracy_pct:Math.round((48+rnd()*14)*10)/10},
+      long_term:{score,label:lab(score),above_ma60:a60,above_ma200:a200,bullish_alignment:a60&&a200&&rnd()>0.3,volatility_60d_pct:r(14+rnd()*40)},
+      chart:{dates,close,ma20}};
+  };
+  const stocks=list.map(x=>mk(...x));
+  const m=mk("0050.TW","元大台灣50",188.4);
+  return {last_updated:"2026-12-03 18:00:00 (UTC+8)",
+    market_summary:{symbol:"0050.TW",name:"元大台灣50",close:m.close,change_pct:m.change_pct,
+      short_term:{up_prob_pct:m.short_up_prob,signal:m.short_signal,summary:"模擬資料：大盤短線動能"+m.short_signal+"。"},
+      long_term:{score:m.long_score,label:m.long_label,summary:"模擬資料：大盤長線體質"+m.long_label+"。"}},
+    stocks,_fallback:true};
+}
+
+/* ---------- 狀態與工具 ---------- */
+let DATA=null,mode="short",query="",chart=null;
+const $=id=>document.getElementById(id);
+const cls=v=>v>0?"up":v<0?"down":"flat";
+const pct=v=>(v>0?"+":"")+Number(v).toFixed(2)+"%";
+const sigColor=p=>p>=55?"#f43f5e":p>=45?"#9ca3af":"#22c55e";
+const scoreBadge=s=>s>=75?"bg-rose-500/20 text-rose-300":s>=55?"bg-amber-500/20 text-amber-300":s>=35?"bg-gray-500/20 text-gray-300":"bg-emerald-500/20 text-emerald-300";
+const sym=c=>String(c).replace(".TW","");
+const fmt=v=>v==null?"—":v;
+
+/* ---------- 載入 ---------- */
+async function load(){
+  try{
+    const res=await fetch("./data/predictions.json",{cache:"no-store"});
+    if(!res.ok)throw new Error(res.status);
+    const j=await res.json();
+    if(!j||!Array.isArray(j.stocks)||!j.stocks.length)throw new Error("格式不符");
+    DATA=j;$("srcBadge").textContent="即時資料";$("srcBadge").className="ml-2 text-xs px-2 py-0.5 rounded bg-blue-900/50 text-blue-300";
+  }catch(e){
+    console.warn("讀取 predictions.json 失敗，改用模擬資料：",e);
+    DATA=buildFallback();$("srcBadge").textContent="模擬資料（未讀到 JSON）";$("srcBadge").className="ml-2 text-xs px-2 py-0.5 rounded bg-amber-900/50 text-amber-300";
+  }
+  $("updated").textContent=DATA.last_updated||"—";
+  renderMarket();render();
+}
+
+/* ---------- 大盤卡片 ---------- */
+function renderMarket(){
+  const m=DATA.market_summary||{};
+  if(m.error||!m.short_term){$("market").innerHTML='<p class="text-sm text-gray-400 md:col-span-3">0050 大盤資料暫時無法取得。</p>';return}
+  const st=m.short_term,lt=m.long_term;
+  $("market").innerHTML=`
+   <div><div class="text-xs text-gray-400">0050 ${m.name||""}</div>
+     <div class="text-3xl font-bold num mt-1 ${cls(m.change_pct)}">${m.close}</div>
+     <div class="text-sm num ${cls(m.change_pct)}">${pct(m.change_pct)}</div></div>
+   <div><div class="text-xs text-gray-400">短線動能</div>
+     <div class="text-xl font-semibold mt-1" style="color:${sigColor(st.up_prob_pct)}">${st.signal}<span class="text-sm text-gray-400 ml-2 num">${st.up_prob_pct}%</span></div>
+     <p class="text-xs text-gray-400 mt-1 leading-relaxed">${st.summary||""}</p></div>
+   <div><div class="text-xs text-gray-400">長線健康度</div>
+     <div class="mt-1"><span class="px-2 py-1 rounded text-lg font-semibold num ${scoreBadge(lt.score)}">${fmt(lt.score)}</span><span class="ml-2 text-sm">${lt.label||""}</span></div>
+     <p class="text-xs text-gray-400 mt-1 leading-relaxed">${lt.summary||""}</p></div>`;
+}
+
+/* ---------- 排行表 ---------- */
+function getList(){
+  const q=query.trim().toLowerCase();
+  let l=DATA.stocks.filter(s=>!q||s.code.toLowerCase().includes(q)||s.name.toLowerCase().includes(q));
+  const key=mode==="short"?"short_up_prob":"long_score";
+  return l.sort((a,b)=>(b[key]??-1)-(a[key]??-1));
+}
+function render(){
+  const l=getList();
+  $("empty").classList.toggle("hidden",l.length>0);
+  $("rows").innerHTML=l.map((s,i)=>`
+   <tr class="row border-b border-gray-800/70" data-code="${s.code}">
+    <td class="p-3 text-gray-500 num">${i+1}</td>
+    <td class="p-3"><div class="font-medium">${s.name}</div><div class="text-xs text-gray-500 num">${sym(s.code)}</div></td>
+    <td class="p-3 text-right num font-medium ${cls(s.change_pct)}">${s.close}</td>
+    <td class="p-3 text-right num ${cls(s.change_pct)}">${pct(s.change_pct)}</td>
+    <td class="p-3"><div class="flex items-center gap-2">
+      <div class="flex-1 h-2 rounded bg-gray-800 overflow-hidden"><div class="h-full rounded" style="width:${s.short_up_prob}%;background:${sigColor(s.short_up_prob)}"></div></div>
+      <span class="w-12 text-right num text-xs">${s.short_up_prob}%</span></div>
+      <div class="text-xs mt-1" style="color:${sigColor(s.short_up_prob)}">${s.short_signal}</div></td>
+    <td class="p-3 text-center"><span class="inline-block px-2 py-1 rounded num font-semibold ${scoreBadge(s.long_score)}">${fmt(s.long_score)}</span>
+      <div class="text-xs text-gray-500 mt-1">${s.long_label||""}</div></td>
+   </tr>`).join("");
+}
+
+/* ---------- 白話建議 ---------- */
+function advice(s){
+  const st=s.short_term||{},lt=s.long_term||{},p=s.short_up_prob,sc=s.long_score,t=[];
+  if(p>=65)t.push(`模型估計未來 5 個交易日上漲機率約 ${p}%，短線動能偏強`);
+  else if(p>=55)t.push(`短線機率 ${p}%，略偏多，適合列入觀察、等量價確認`);
+  else if(p>=45)t.push(`短線機率 ${p}%，多空不明顯，宜保持觀望`);
+  else t.push(`短線機率僅 ${p}%，動能偏弱，短線追價風險較高`);
+  if(st.rsi14!=null){
+    if(st.rsi14>=75)t.push(`RSI 達 ${st.rsi14}，已偏過熱，留意拉回`);
+    else if(st.rsi14<=30)t.push(`RSI 僅 ${st.rsi14}，進入超賣區，可能出現技術反彈`);
+  }
+  if(st.bias20_pct!=null&&Math.abs(st.bias20_pct)>=8)t.push(`股價與 20 日均線乖離 ${st.bias20_pct}%，過度偏離時容易回歸均線`);
+  if(st.vol_ratio5!=null&&st.vol_ratio5>=1.5)t.push(`近 5 日量能約為平常的 ${st.vol_ratio5} 倍，資金關注度提高`);
+  let l=`長線健康度 ${fmt(sc)} 分（${s.long_label||"—"}）`;
+  if(lt.bullish_alignment)l+="，股價站上季線與年線且呈多頭排列，中長線結構完整";
+  else if(lt.above_ma60===false&&lt.above_ma200===false)l+="，股價落在季線與年線之下，中長線趨勢偏弱";
+  else if(lt.above_ma60===false)l+="，已跌破季線，需觀察能否重新站回";
+  else if(lt.above_ma60)l+="，守住季線，趨勢尚可";
+  if(lt.volatility_60d_pct!=null)l+=`；近 60 日年化波動率 ${lt.volatility_60d_pct}%${lt.volatility_60d_pct>=40?"，震盪偏大，部位宜保守":""}`;
+  t.push(l);
+  let c;
+  if(p>=55&&sc>=55)c="綜合來看短中線同向偏多，可依自身風險設定停損，分批觀察。";
+  else if(p>=55&&sc<55)c="短線有動能但長線體質不足，較適合短打，不宜長抱。";
+  else if(p<55&&sc>=55)c="長線體質良好但短線動能不足，可等待回檔或轉強訊號。";
+  else c="短線與長線訊號都偏弱，建議保守看待。";
+  t.push(c);
+  return t.join("。")+"。（模型輸出僅供參考，非投資建議。）";
+}
+
+/* ---------- Modal ---------- */
+function openModal(code){
+  const s=DATA.stocks.find(x=>x.code===code);if(!s)return;
+  const st=s.short_term||{},lt=s.long_term||{};
+  $("mHead").innerHTML=`<div class="flex items-end gap-3 flex-wrap"><h2 class="text-xl font-bold">${s.name}</h2>
+    <span class="text-gray-500 num">${sym(s.code)}</span>
+    <span class="text-2xl num font-semibold ${cls(s.change_pct)}">${s.close}</span>
+    <span class="num ${cls(s.change_pct)}">${pct(s.change_pct)}</span></div>
+    <div class="text-xs text-gray-500 mt-1">${(s.chart&&s.chart.dates||[]).slice(-1)[0]||""} 收盤 ・ 近 30 日走勢</div>`;
+  const stat=(k,v)=>`<div class="rounded-lg bg-[#0e1422] border border-gray-800 p-2"><div class="text-gray-500">${k}</div><div class="num text-sm mt-0.5">${fmt(v)}</div></div>`;
+  $("mStats").innerHTML=stat("短線看漲機率",s.short_up_prob+"%")+stat("RSI(14)",st.rsi14)+stat("20MA 乖離",st.bias20_pct!=null?st.bias20_pct+"%":null)+stat("量能倍數(5日)",st.vol_ratio5)
+    +stat("長線健康分",s.long_score)+stat("季線",lt.above_ma60==null?null:lt.above_ma60?"站上":"跌破")+stat("年線",lt.above_ma200==null?null:lt.above_ma200?"站上":"跌破")+stat("年化波動率",lt.volatility_60d_pct!=null?lt.volatility_60d_pct+"%":null);
+  $("mAdvice").textContent=advice(s);
+  $("modal").classList.remove("hidden");document.body.style.overflow="hidden";
+  if(chart)chart.destroy();
+  const c=s.chart||{dates:[],close:[],ma20:[]};
+  chart=new Chart($("chart"),{type:"line",
+    data:{labels:c.dates.map(d=>d.slice(5)),datasets:[
+      {label:"收盤價",data:c.close,borderColor:"#60a5fa",backgroundColor:"rgba(96,165,250,.12)",fill:true,tension:.25,pointRadius:0,pointHoverRadius:4,borderWidth:2},
+      {label:"20MA",data:c.ma20,borderColor:"#fbbf24",borderDash:[6,4],tension:.25,pointRadius:0,borderWidth:1.5,spanGaps:true}]},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
+      plugins:{legend:{labels:{color:"#9ca3af",boxWidth:14}}},
+      scales:{x:{ticks:{color:"#6b7280",maxTicksLimit:8},grid:{color:"#1a2234"}},y:{ticks:{color:"#6b7280"},grid:{color:"#1a2234"}}}}});
+}
+function closeModal(){$("modal").classList.add("hidden");document.body.style.overflow="";if(chart){chart.destroy();chart=null}}
+
+/* ---------- 事件 ---------- */
+function setMode(m){mode=m;$("tabShort").className=(m==="short"?"tab-on":"tab-off")+" px-4 py-2 rounded-lg text-sm font-medium";
+  $("tabLong").className=(m==="long"?"tab-on":"tab-off")+" px-4 py-2 rounded-lg text-sm font-medium";render()}
+$("tabShort").onclick=()=>setMode("short");
+$("tabLong").onclick=()=>setMode("long");
+$("q").oninput=e=>{query=e.target.value;render()};
+$("rows").onclick=e=>{const tr=e.target.closest("tr[data-code]");if(tr)openModal(tr.dataset.code)};
+$("closeBtn").onclick=closeModal;
+$("modal").onclick=e=>{if(e.target.id==="modal")closeModal()};
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeModal()});
+load();
+</script>
+</body>
+</html>
